@@ -130,6 +130,34 @@ export function lastKnownTierFromSubscriptions(subscriptions, planById) {
   return null;
 }
 
+/**
+ * NOMAD Traveler (pass de 21 jours, paiement unique) : le serveur principal (v25_comporchestrator_back,
+ * services/nomadTraveler.js) enregistre un abonnement local de référence `traveler_<paiement>` (TRAVELER_SUB_PREFIX) sur un
+ * plan de palier `nomad_traveler` (nomadOffers.js TRAVELER_TIER, métadonnée `callcenter_tier`). Valeurs recopiées ici (même
+ * base MongoDB, pas de dépendance entre dépôts). L'un ou l'autre suffit, comme isTravelerLive côté serveur principal.
+ */
+export const TRAVELER_SUB_PREFIX = 'traveler_';
+export const TRAVELER_TIER = 'nomad_traveler';
+
+/** Un abonnement lu est-il un pass Traveler (référence `traveler_…` ou plan de palier `nomad_traveler`) ? */
+export function isTravelerSubscription(sub, planById) {
+  if (!sub) return false;
+  if (String(sub.stripeSubscriptionId || '').startsWith(TRAVELER_SUB_PREFIX)) return true;
+  const metadata = sub.planId ? planById?.get(String(sub.planId))?.metadata : null;
+  const source = metadata instanceof Map ? Object.fromEntries(metadata.entries()) : metadata;
+  if (!source || typeof source !== 'object') return false;
+  const tier = Object.entries(source).find(([k]) => String(k).trim().toLowerCase() === 'callcenter_tier')?.[1];
+  return String(tier ?? '').trim().toLowerCase() === TRAVELER_TIER;
+}
+
+/**
+ * Compte Traveler : le DERNIER abonnement de la société (le plus récent, quel que soit son statut : pass en cours ou terminé)
+ * est un pass Traveler. Abonnements triés du plus récent au plus ancien.
+ */
+export function travelerFromSubscriptions(subscriptions, planById) {
+  return isTravelerSubscription((subscriptions || [])[0], planById);
+}
+
 const bothIdForms = (values) => {
   const out = [];
   for (const v of values) {
@@ -178,7 +206,7 @@ const createdAtDesc = (a, b) => new Date(b?.createdAt || 0) - new Date(a?.create
  * Offre de plusieurs comptes en lectures groupées (liste admin) : 4 requêtes au plus, quel que soit le nombre de comptes
  * (sociétés avec leurs autres membres, abonnements, plans, profils du portail). Seules les sociétés dont le compte est titulaire (`companies.userId`)
  * comptent, comme pour l'e-mail de suppression.
- * @returns {Promise<Map<string, {offer, product, source, tier, accountProfile, companyId}>>} clé = id du compte
+ * @returns {Promise<Map<string, {offer, product, source, tier, accountProfile, companyId, traveler?}>>} clé = id du compte
  */
 export async function loadAccountOffers(db, userIds, { signups = null } = {}) {
   const result = new Map();
@@ -198,7 +226,7 @@ export async function loadAccountOffers(db, userIds, { signups = null } = {}) {
     db
       .collection('subscriptions')
       .find({ companyId: { $in: companyKeys } })
-      .project({ companyId: 1, status: 1, planId: 1, createdAt: 1 })
+      .project({ companyId: 1, status: 1, planId: 1, createdAt: 1, stripeSubscriptionId: 1 })
       .toArray(),
     db
       .collection('callcenter_workspace_state')
@@ -264,7 +292,11 @@ export async function loadAccountOffers(db, userIds, { signups = null } = {}) {
         || (resolved.accountProfile && stateRows.find((st) => st?.data?.accountProfile === resolved.accountProfile)?.companyId)
         || companyIds[0] || null;
     }
-    result.set(userId, { ...resolved, companyId: resolved.offer ? companyId : null });
+    const offerCompanyId = resolved.offer ? companyId : null;
+    // Pass NOMAD Traveler (fiche admin : textes de désactivation / suppression propres au pass) : compte NOMAD seulement.
+    const traveler = resolved.offer === 'nomad' && Boolean(offerCompanyId)
+      && travelerFromSubscriptions(subsByCompany.get(offerCompanyId) || [], planById);
+    result.set(userId, { ...resolved, companyId: offerCompanyId, traveler });
   }
   return result;
 }
