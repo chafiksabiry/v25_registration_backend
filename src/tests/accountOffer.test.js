@@ -13,6 +13,7 @@ import {
   applySignupOffer,
   isTravelerSubscription,
   travelerFromSubscriptions,
+  travelerPassEnded,
 } from '../services/accountOffer.js';
 import { resolveAccountOffer } from '../services/accountClosureService.js';
 import { matchesOfferFilter, publicAccountOffer } from '../services/adminService.js';
@@ -353,8 +354,8 @@ test('fiche admin : accountOffer.traveler pour un pass Traveler, absent pour NOM
   const map = await loadAccountOffers(db, [uTrav, uDone, uSolo, uCloud, uNone]);
   assert.equal(db.calls.length, 4, `lectures : ${db.calls.join(', ')}`);
   const pub = (u) => publicAccountOffer(map.get(String(u)));
-  assert.deepEqual(pub(uTrav), { offer: 'nomad', product: null, source: 'accountProfile', traveler: true });
-  assert.deepEqual(pub(uDone), { offer: 'nomad', product: null, source: 'accountProfile', traveler: true }, 'pass terminé : dernier abonnement');
+  assert.deepEqual(pub(uTrav), { offer: 'nomad', product: null, source: 'accountProfile', traveler: true, travelerEnded: false });
+  assert.deepEqual(pub(uDone), { offer: 'nomad', product: null, source: 'accountProfile', traveler: true, travelerEnded: true }, 'pass terminé : dernier abonnement');
   assert.deepEqual(pub(uSolo), { offer: 'nomad', product: null, source: 'subscription' });
   assert.deepEqual(pub(uCloud), { offer: 'cloud', product: 'receptionist', source: 'subscription' });
   assert.deepEqual(pub(uNone), { offer: 'nomad', product: null, source: 'accountProfile' });
@@ -362,4 +363,32 @@ test('fiche admin : accountOffer.traveler pour un pass Traveler, absent pour NOM
   const one = await loadAccountOffer(fakeDb({ companies: [companies[0]], subscriptions: [subscriptions[0]], subscriptionplans: plans, callcenter_workspace_state: [], users: [], companymemberships: [] }), String(uTrav), { signup: { offer: 'nomad' } });
   assert.equal(one.traveler, true);
   assert.equal(one.source, 'signup');
+});
+
+test('pass Traveler terminé : statut hors LIVE, date de fin passée ou fin engagée (bascule automatique à la date)', () => {
+  const now = new Date('2026-11-29T12:00:00Z').getTime();
+  const future = new Date('2026-12-10T00:00:00Z');
+  const past = new Date('2026-11-29T11:59:00Z');
+  assert.equal(travelerPassEnded({ status: 'active', currentPeriodEnd: future }, now), false, 'pass en cours');
+  assert.equal(travelerPassEnded({ status: 'active', currentPeriodEnd: past }, now), true, 'date de fin passée, tâche de fin pas encore passée');
+  assert.equal(travelerPassEnded({ status: 'canceled', currentPeriodEnd: future }, now), true);
+  assert.equal(travelerPassEnded({ status: 'incomplete_expired' }, now), true);
+  assert.equal(travelerPassEnded({ status: 'active', currentPeriodEnd: future, travelerEnd: { status: 'releasing' } }, now), true);
+  assert.equal(travelerPassEnded({ status: 'canceled', travelerEnd: { status: 'done' } }, now), true);
+  assert.equal(travelerPassEnded(null, now), false);
+});
+
+test('fiche admin : le même pass bascule tout seul de « en cours » à « terminé » à sa date de fin', async () => {
+  const user = oid('e1');
+  const company = oid('ce1');
+  const plan = { _id: oid('fe1'), metadata: meta('nomad_traveler') };
+  const end = new Date('2026-12-10T08:00:00Z');
+  const data = {
+    companies: [{ _id: company, userId: user }],
+    subscriptions: [{ companyId: String(company), status: 'active', planId: String(plan._id), stripeSubscriptionId: 'traveler_e1', currentPeriodEnd: end, createdAt: new Date('2026-11-19') }],
+    subscriptionplans: [plan], callcenter_workspace_state: [], users: [], companymemberships: [],
+  };
+  const read = async (now) => publicAccountOffer(await loadAccountOffer(fakeDb(data), String(user), { signup: { offer: 'nomad' }, now }));
+  assert.deepEqual(await read(end.getTime() - 60_000), { offer: 'nomad', product: null, source: 'signup', traveler: true, travelerEnded: false });
+  assert.deepEqual(await read(end.getTime()), { offer: 'nomad', product: null, source: 'signup', traveler: true, travelerEnded: true });
 });

@@ -122,7 +122,7 @@ export function publicAccountOffer(resolved) {
     product: resolved?.product || null,
     source: resolved?.source || null,
     // Pass NOMAD Traveler (accountOffer.js travelerFromSubscriptions) : champ présent seulement quand il est vrai.
-    ...(resolved?.traveler === true ? { traveler: true } : {}),
+    ...(resolved?.traveler === true ? { traveler: true, travelerEnded: resolved.travelerEnded === true } : {}),
   };
 }
 
