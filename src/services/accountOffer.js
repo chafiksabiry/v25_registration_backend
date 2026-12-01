@@ -130,6 +130,50 @@ export function lastKnownTierFromSubscriptions(subscriptions, planById) {
   return null;
 }
 
+/**
+ * NOMAD Traveler (pass de 21 jours, paiement unique) : le serveur principal (v25_comporchestrator_back,
+ * services/nomadTraveler.js) enregistre un abonnement local de référence `traveler_<paiement>` (TRAVELER_SUB_PREFIX) sur un
+ * plan de palier `nomad_traveler` (nomadOffers.js TRAVELER_TIER, métadonnée `callcenter_tier`). Valeurs recopiées ici (même
+ * base MongoDB, pas de dépendance entre dépôts). L'un ou l'autre suffit, comme isTravelerLive côté serveur principal.
+ */
+export const TRAVELER_SUB_PREFIX = 'traveler_';
+export const TRAVELER_TIER = 'nomad_traveler';
+
+/** Un abonnement lu est-il un pass Traveler (référence `traveler_…` ou plan de palier `nomad_traveler`) ? */
+export function isTravelerSubscription(sub, planById) {
+  if (!sub) return false;
+  if (String(sub.stripeSubscriptionId || '').startsWith(TRAVELER_SUB_PREFIX)) return true;
+  const metadata = sub.planId ? planById?.get(String(sub.planId))?.metadata : null;
+  const source = metadata instanceof Map ? Object.fromEntries(metadata.entries()) : metadata;
+  if (!source || typeof source !== 'object') return false;
+  const tier = Object.entries(source).find(([k]) => String(k).trim().toLowerCase() === 'callcenter_tier')?.[1];
+  return String(tier ?? '').trim().toLowerCase() === TRAVELER_TIER;
+}
+
+/**
+ * Compte Traveler : le DERNIER abonnement de la société (le plus récent, quel que soit son statut : pass en cours ou terminé)
+ * est un pass Traveler. Abonnements triés du plus récent au plus ancien.
+ */
+export function travelerFromSubscriptions(subscriptions, planById) {
+  return isTravelerSubscription((subscriptions || [])[0], planById);
+}
+
+/** Statuts où le pass court encore (LIVE de services/nomadTraveler.js du serveur principal). */
+export const TRAVELER_LIVE_STATUSES = ['active', 'trialing', 'past_due', 'unpaid'];
+
+/**
+ * Pass Traveler terminé, calculé à chaque lecture (bascule automatique à la date de fin, sans action admin) : statut hors LIVE
+ * (canceled, incomplete_expired…), OU date de fin (`currentPeriodEnd`) passée, OU fin automatique engagée par le serveur principal
+ * (`travelerEnd.status` 'releasing' ou 'done', expireTravelers).
+ */
+export function travelerPassEnded(sub, now = Date.now()) {
+  if (!sub) return false;
+  if (!TRAVELER_LIVE_STATUSES.includes(String(sub.status ?? '').trim().toLowerCase())) return true;
+  const end = sub.currentPeriodEnd ? new Date(sub.currentPeriodEnd).getTime() : NaN;
+  if (Number.isFinite(end) && end <= now) return true;
+  return ['releasing', 'done'].includes(String(sub.travelerEnd?.status ?? ''));
+}
+
 const bothIdForms = (values) => {
   const out = [];
   for (const v of values) {
@@ -178,9 +222,9 @@ const createdAtDesc = (a, b) => new Date(b?.createdAt || 0) - new Date(a?.create
  * Offre de plusieurs comptes en lectures groupées (liste admin) : 4 requêtes au plus, quel que soit le nombre de comptes
  * (sociétés avec leurs autres membres, abonnements, plans, profils du portail). Seules les sociétés dont le compte est titulaire (`companies.userId`)
  * comptent, comme pour l'e-mail de suppression.
- * @returns {Promise<Map<string, {offer, product, source, tier, accountProfile, companyId}>>} clé = id du compte
+ * @returns {Promise<Map<string, {offer, product, source, tier, accountProfile, companyId, traveler?}>>} clé = id du compte
  */
-export async function loadAccountOffers(db, userIds, { signups = null } = {}) {
+export async function loadAccountOffers(db, userIds, { signups = null, now = Date.now() } = {}) {
   const result = new Map();
   const ids = [...new Set((userIds || []).map(String))];
   // Parcours d'entrée déjà lus par l'appelant (liste, fiche) : aucune lecture en plus. Comptes sans société : le parcours suffit.
@@ -198,7 +242,7 @@ export async function loadAccountOffers(db, userIds, { signups = null } = {}) {
     db
       .collection('subscriptions')
       .find({ companyId: { $in: companyKeys } })
-      .project({ companyId: 1, status: 1, planId: 1, createdAt: 1 })
+      .project({ companyId: 1, status: 1, planId: 1, createdAt: 1, stripeSubscriptionId: 1, currentPeriodEnd: 1, 'travelerEnd.status': 1 })
       .toArray(),
     db
       .collection('callcenter_workspace_state')
@@ -264,13 +308,19 @@ export async function loadAccountOffers(db, userIds, { signups = null } = {}) {
         || (resolved.accountProfile && stateRows.find((st) => st?.data?.accountProfile === resolved.accountProfile)?.companyId)
         || companyIds[0] || null;
     }
-    result.set(userId, { ...resolved, companyId: resolved.offer ? companyId : null });
+    const offerCompanyId = resolved.offer ? companyId : null;
+    // Pass NOMAD Traveler (fiche admin : textes de désactivation / suppression propres au pass) : compte NOMAD seulement.
+    const companySubs = offerCompanyId ? subsByCompany.get(offerCompanyId) || [] : [];
+    const traveler = resolved.offer === 'nomad' && Boolean(offerCompanyId) && travelerFromSubscriptions(companySubs, planById);
+    // Pass terminé (textes « pass terminé ») : calculé à la lecture, d'après la date de fin du dernier abonnement (le pass).
+    const travelerEnded = traveler && travelerPassEnded(companySubs[0], now);
+    result.set(userId, { ...resolved, companyId: offerCompanyId, traveler, travelerEnded });
   }
   return result;
 }
 
 /** Offre d'un seul compte (fiche admin) : mêmes lectures groupées que la liste. */
-export async function loadAccountOffer(db, userId, { signup = null } = {}) {
+export async function loadAccountOffer(db, userId, { signup = null, now = Date.now() } = {}) {
   const signups = signup ? new Map([[String(userId), signup]]) : null;
-  return (await loadAccountOffers(db, [userId], { signups })).get(String(userId));
+  return (await loadAccountOffers(db, [userId], { signups, now })).get(String(userId));
 }
