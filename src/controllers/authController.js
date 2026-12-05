@@ -2,6 +2,7 @@
 import { sanitizeAttribution } from '../utils/attribution.js';
 import authService from '../services/authService.js';
 import { sendSignUpEvent } from '../services/metaCapi.js';
+import { createLeadForSignup } from '../services/zohoLead.js';
 
 function sendPasswordResetError(res, error, scope) {
   const status = Number(error?.statusCode) || 500;
@@ -29,6 +30,11 @@ export const register = async (req, res) => {
       fbc,
       sourceUrl,
     });
+    // Prospect Zoho CRM : après la réussite, sans attendre, jamais bloquant (désactivé par défaut, voir services/zohoLead.js).
+    // Seuls champs réellement envoyés à /auth/register par le front : fullName, email, attribution (utm_*).
+    // Type de compte, offre, pays, entreprise : non transmis à l'inscription (décision en cours).
+    createLeadForSignup({ email: accountData.email, fullName: accountData.fullName, attribution: origin || undefined });
+
     res.status(201).json({
       message: 'Registration successful',
       data: { _id: result.result._id }
