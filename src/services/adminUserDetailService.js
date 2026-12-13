@@ -9,6 +9,7 @@ import { enrichAgentMedia } from './adminAgentMediaUtils.js';
 import { loadAccountOffer } from './accountOffer.js';
 import { summarizeJourney } from '../utils/signupJourney.js';
 import { publicAccountOffer } from './adminService.js';
+import { buildClientSheet } from './adminClientSheet.js';
 
 const LIST_LIMIT = 50;
 
@@ -335,6 +336,7 @@ export async function getUserDetail(userId) {
     platform: null,
     accountOffer: null,
     nomadProfile: null,
+    clientSheet: null,
     // Parcours d'inscription (offre d'entrée, étapes datées) ; `recorded: false` pour un compte antérieur au suivi.
     signupJourney: summarizeJourney(user),
   };
@@ -380,6 +382,16 @@ export async function getUserDetail(userId) {
     };
     if (company) {
       detail.financials = await loadCompanyFinancials(db, company);
+    }
+  }
+
+  // Fiche client (coordonnées, adresse, numéros, facturation, soldes) : jamais bloquante pour le reste du détail.
+  if (user.typeUser !== 'admin') {
+    const companyId = offer?.companyId || detail.profile?.companyId || null;
+    try {
+      detail.clientSheet = await buildClientSheet(db, { user, companyId, nomadProfile: detail.nomadProfile });
+    } catch (err) {
+      console.warn('[admin] fiche client indisponible :', err?.message || err);
     }
   }
 
