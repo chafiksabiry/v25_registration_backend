@@ -65,6 +65,24 @@ export const adminUsers = async (req, res) => {
   }
 };
 
+export const adminCallLog = async (req, res) => {
+  try {
+    const { listAdminCalls } = await import('../services/adminCallLog.js');
+    const mongoose = (await import('mongoose')).default;
+    const data = await listAdminCalls(mongoose.connection.db, {
+      q: typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '',
+      direction: req.query.direction === 'inbound' || req.query.direction === 'outbound' ? req.query.direction : '',
+      companyId: typeof req.query.companyId === 'string' ? req.query.companyId : '',
+      limit: req.query.limit,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    console.error('[admin-calls] échec :', String(error?.message || '').slice(0, 200));
+    res.status(500).json({ message: 'Impossible de lire le journal des appels.' });
+  }
+};
+
 export const adminUserDetail = async (req, res) => {
   try {
     const data = await getUserDetail(req.params.userId);
