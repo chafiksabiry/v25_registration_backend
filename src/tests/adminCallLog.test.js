@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
-import { chargedMinutes, fetchTwilioCost, providerCosts, listAdminCalls, costLabel } from '../services/adminCallLog.js';
+import { chargedMinutes, fetchTwilioCost, fetchTelnyxCost, providerCosts, listAdminCalls, costLabel } from '../services/adminCallLog.js';
 
 const SID1 = 'CA' + '1'.repeat(32);
 const SID2 = 'CA' + '2'.repeat(32);
@@ -74,12 +74,13 @@ test('coût Twilio : appel d’un sous-compte trouvé après un 404 sur le compt
   assert.ok(seen.some((u) => u.includes('/ACsub/')));
 });
 
-test('coûts fournisseur : cache d’abord, Telnyx non lu, sans identifiants → raison explicite', async () => {
+test('coûts fournisseur : cache d’abord, opérateur inconnu non lu, sans identifiants → raison explicite', async () => {
   const db = fakeDb({ call_provider_costs: [{ sid: SID1, amount: 0.01, currency: 'USD', legs: 1 }] });
-  const calls = [{ sid: SID1, provider: 'twilio' }, { sid: 'v3:abc', provider: 'telnyx' }, { sid: SID2, provider: 'twilio' }];
+  const calls = [{ sid: SID1, provider: 'twilio' }, { sid: 'q-1', provider: 'qalqul' }, { sid: SID2, provider: 'twilio' }, { sid: 'v3:abc', provider: 'telnyx' }];
   const out = await providerCosts(db, calls, { env: {}, fetchImpl: async () => { throw new Error('ne doit pas appeler'); } });
   assert.equal(out.get(SID1).amount, 0.01);
-  assert.equal(out.get('v3:abc').reason, 'provider_not_supported');
+  assert.equal(out.get('q-1').reason, 'provider_not_supported');
+  assert.equal(out.get('v3:abc').reason, 'no_credentials');
   assert.equal(out.get(SID2).reason, 'no_credentials');
 });
 
@@ -111,4 +112,27 @@ test('liste : ID appel, client (nom + IDs), décompté HARX et coût fournisseur
   assert.equal(summary.shownProviderCostUsd, 0.01);
   const filtered = await listAdminCalls(db, { q: 'dojoo', direction: 'inbound' }, { providerCosts: costs });
   assert.deepEqual(filtered.items.map((i) => i.callId), [SID1]);
+});
+
+test('coût Telnyx : fiche sip-trunking (notre ID) + fiche call-control de la même session', async () => {
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(url);
+    const data = url.includes('record_type]=sip-trunking')
+      ? [{ cost: '0.0310', currency: 'USD', telnyx_session_id: 'sess-1' }]
+      : [{ cost: '0.0040', currency: 'USD', telnyx_session_id: 'sess-1' }];
+    return { ok: true, status: 200, json: async () => ({ data }) };
+  };
+  const cost = await fetchTelnyxCost('v3:abc', { startedAt: '2026-12-13T10:00:00Z', key: 'k', fetchImpl, now: Date.parse('2026-12-13T12:00:00Z') });
+  assert.deepEqual(cost, { amount: 0.035, currency: 'USD', legs: 2, source: 'telnyx' });
+  assert.ok(urls[0].includes('filter[call_control_id]=v3%3Aabc'));
+  assert.ok(urls[1].includes('filter[telnyx_session_id]=sess-1'));
+  assert.ok(urls.every((u) => u.includes('filter[started_at][gte]=')));
+});
+
+test('coût Telnyx : relevé pas encore publié → null ; après 48 h → introuvable', async () => {
+  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ data: [] }) });
+  assert.equal(await fetchTelnyxCost('v3:x', { startedAt: '2026-12-13T10:00:00Z', key: 'k', fetchImpl, now: Date.parse('2026-12-13T11:00:00Z') }), null);
+  const late = await fetchTelnyxCost('v3:x', { startedAt: '2026-12-10T10:00:00Z', key: 'k', fetchImpl, now: Date.parse('2026-12-13T11:00:00Z') });
+  assert.equal(late.missing, true);
 });

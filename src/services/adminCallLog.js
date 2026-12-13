@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 
 /**
  * Journal des appels (console admin) : une ligne par appel avec l'ID de l'appel, l'ID client,
- * les minutes décomptées par HARX (pilotage) et le coût réel du fournisseur (Twilio), pour
+ * les minutes décomptées par HARX (pilotage) et le coût réel du fournisseur (Twilio ou Telnyx), pour
  * comparer le vrai coût à la facturation. Données internes : jamais montrées au client.
  */
 
@@ -60,6 +60,35 @@ export async function fetchTwilioCost(callSid, { accounts, auth, fetchImpl = fet
   return { amount: null, currency: null, legs: 0, source: 'twilio', missing: true };
 }
 
+/**
+ * Coût Telnyx d'un appel : relevés « detail_records ». La fiche sip-trunking porte notre ID
+ * (call_control_id) et le coût opérateur ; la fiche call-control de la même session
+ * (telnyx_session_id) porte les frais de contrôle d'appel. Les deux sont additionnés.
+ * null tant que Telnyx n'a pas publié les relevés (jusqu'à 48 h après l'appel).
+ */
+export async function fetchTelnyxCost(callControlId, { startedAt, key, fetchImpl = fetch, now = Date.now() }) {
+  const start = startedAt ? new Date(startedAt).getTime() : now;
+  const range = `&filter[started_at][gte]=${encodeURIComponent(new Date(start - 24 * 3600e3).toISOString())}`
+    + `&filter[started_at][lte]=${encodeURIComponent(new Date(start + 48 * 3600e3).toISOString())}`;
+  const get = async (q) => {
+    const r = await fetchImpl(`https://api.telnyx.com/v2/detail_records?${q}${range}&page[size]=50`, { headers: { Authorization: `Bearer ${key}` } });
+    if (!r.ok) throw new Error(`telnyx ${r.status}`);
+    return ((await r.json()) || {}).data || [];
+  };
+  const trunk = await get(`filter[record_type]=sip-trunking&filter[call_control_id]=${encodeURIComponent(callControlId)}`);
+  if (!trunk.length) {
+    return now - start > 48 * 3600e3 ? { amount: null, currency: null, legs: 0, source: 'telnyx', missing: true } : null;
+  }
+  const sessions = [...new Set(trunk.map((r) => r.telnyx_session_id).filter(Boolean))];
+  const control = [];
+  for (const sessionId of sessions) {
+    control.push(...(await get(`filter[record_type]=call-control&filter[telnyx_session_id]=${encodeURIComponent(sessionId)}`)));
+  }
+  const records = [...trunk, ...control];
+  const amount = records.reduce((sum, r) => sum + Math.abs(Number(r.cost) || 0), 0);
+  return { amount: Math.round(amount * 10000) / 10000, currency: String(trunk[0].currency || 'USD').toUpperCase(), legs: records.length, source: 'telnyx' };
+}
+
 async function mapLimit(items, n, fn) {
   const out = new Array(items.length);
   let i = 0;
@@ -72,7 +101,8 @@ async function mapLimit(items, n, fn) {
 /** Coûts fournisseur : cache Mongo d'abord, puis Twilio (uniquement les prix définitifs sont mis en cache). */
 export async function providerCosts(db, calls, { fetchImpl = fetch, env = process.env, subaccountsByCompany = new Map() } = {}) {
   const twilioCalls = calls.filter((c) => (c.provider || 'twilio') === 'twilio' && /^CA[0-9a-f]{32}$/i.test(String(c.sid || '')));
-  const sids = twilioCalls.map((c) => String(c.sid));
+  const telnyxCalls = calls.filter((c) => c.provider === 'telnyx' && String(c.sid || '').startsWith('v3:'));
+  const sids = [...twilioCalls, ...telnyxCalls].map((c) => String(c.sid));
   const cached = sids.length ? await db.collection(COST_CACHE).find({ sid: { $in: sids } }).toArray() : [];
   const bySid = new Map(cached.map((d) => [d.sid, d]));
   const auth = twilioAuth(env);
@@ -95,13 +125,32 @@ export async function providerCosts(db, calls, { fetchImpl = fetch, env = proces
       }
     });
   }
+  const telnyxKey = env.TELNYX_API_KEY;
+  const telnyxToFetch = telnyxCalls.filter((c) => !bySid.has(String(c.sid)));
+  if (telnyxKey && telnyxToFetch.length) {
+    await mapLimit(telnyxToFetch, 4, async (c) => {
+      try {
+        const cost = await fetchTelnyxCost(String(c.sid), { startedAt: c.startTime || c.createdAt, key: telnyxKey, fetchImpl });
+        if (cost && cost.amount !== null) {
+          const doc = { sid: String(c.sid), ...cost, fetchedAt: new Date() };
+          bySid.set(doc.sid, doc);
+          await db.collection(COST_CACHE).updateOne({ sid: doc.sid }, { $set: doc }, { upsert: true });
+        } else if (cost?.missing) {
+          bySid.set(String(c.sid), { sid: String(c.sid), amount: null, missing: true });
+        }
+      } catch (err) {
+        console.warn('[admin-calls] coût Telnyx illisible :', String(err?.message || err).slice(0, 120));
+      }
+    });
+  }
   const out = new Map();
   for (const c of calls) {
     const sid = String(c.sid || '');
     const provider = c.provider || 'twilio';
     const hit = bySid.get(sid);
-    if (provider !== 'twilio') out.set(sid, { amount: null, currency: null, reason: 'provider_not_supported' });
-    else if (!auth && !hit) out.set(sid, { amount: null, currency: null, reason: 'no_credentials' });
+    const hasKey = provider === 'telnyx' ? Boolean(telnyxKey) : Boolean(auth);
+    if (provider !== 'twilio' && provider !== 'telnyx') out.set(sid, { amount: null, currency: null, reason: 'provider_not_supported' });
+    else if (!hasKey && !hit) out.set(sid, { amount: null, currency: null, reason: 'no_credentials' });
     else if (!hit) out.set(sid, { amount: null, currency: null, reason: 'pending' });
     else if (hit.missing) out.set(sid, { amount: null, currency: null, reason: 'not_found' });
     else out.set(sid, { amount: hit.amount, currency: hit.currency, legs: hit.legs || 1 });
