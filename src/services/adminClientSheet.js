@@ -168,7 +168,17 @@ export async function buildClientSheet(db, { user, companyId, nomadProfile = nul
     sms: rate ? 'Débités du crédit d’appels' : null,
   };
 
+  let calls = [];
+  if (cid) {
+    try {
+      calls = (await (deps.listCalls || (async (d, o) => (await import('./adminCallLog.js')).listAdminCalls(d, o)))(db, { companyId: String(cid), limit: 20 })).items;
+    } catch (err) {
+      console.warn('[admin] journal des appels de la fiche indisponible :', err?.message || err);
+    }
+  }
   return {
+    ids: { userId: user?._id ? String(user._id) : null, companyId: cid ? String(cid) : null },
+    calls,
     contact,
     address,
     numbers: numbers.map((n) => ({
