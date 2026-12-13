@@ -83,6 +83,20 @@ export const adminCallLog = async (req, res) => {
   }
 };
 
+export const adminSignupFollowup = async (req, res) => {
+  try {
+    const { listSignupFollowup } = await import('../services/adminSignupFollowup.js');
+    const mongoose = (await import('mongoose')).default;
+    const offer = ['nomad', 'cloud', 'taas', 'rep'].includes(req.query.offer) ? req.query.offer : '';
+    const data = await listSignupFollowup(mongoose.connection.db, { offer });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    console.error('[admin-signup-followup] échec :', String(error?.message || '').slice(0, 200));
+    res.status(500).json({ message: 'Impossible de lire le suivi des inscriptions.' });
+  }
+};
+
 export const adminUserDetail = async (req, res) => {
   try {
     const data = await getUserDetail(req.params.userId);
