@@ -7,6 +7,7 @@ const REFERENCE_COLLECTIONS = [
   { collection: 'industries', mapKey: 'industry' },
   { collection: 'activities', mapKey: 'activity' },
   { collection: 'languages', mapKey: 'language' },
+  { collection: 'countries', mapKey: 'country' },
 ];
 
 function isObjectIdLike(value) {
@@ -112,6 +113,7 @@ export async function loadReferenceNameMaps(db) {
     industry: new Map(),
     activity: new Map(),
     language: new Map(),
+    country: new Map(),
   };
 
   await Promise.all(
@@ -124,7 +126,8 @@ export async function loadReferenceNameMaps(db) {
         .catch(() => []);
 
       for (const doc of docs) {
-        maps[mapKey].set(String(doc._id), doc.name);
+        const name = doc.name && typeof doc.name === 'object' ? doc.name.common : doc.name;
+        if (name) maps[mapKey].set(String(doc._id), name);
       }
     }),
   );
@@ -143,6 +146,18 @@ export function populateAgentReferences(agent, maps) {
       industries: populateIdList(maps, 'industry', populated.professionalSummary.industries),
       activities: populateIdList(maps, 'activity', populated.professionalSummary.activities),
     };
+  }
+
+  if (populated.personalInfo) {
+    const personal = { ...populated.personalInfo };
+    if (Array.isArray(personal.languages)) {
+      personal.languages = populateAnalysisRefList(maps, 'language', personal.languages, 'language');
+    }
+    // Pays : code ISO (« MA ») conservé tel quel ; ancien format ObjectId traduit en nom de pays.
+    if (personal.country != null && isObjectIdLike(String(personal.country))) {
+      personal.country = resolveName(maps, 'country', String(personal.country));
+    }
+    populated.personalInfo = personal;
   }
 
   populated.skills = populateSkillGroups(maps, populated.skills);
