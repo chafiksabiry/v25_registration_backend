@@ -45,6 +45,8 @@ const BULK_REFUSED_CODES = new Set(['ACCOUNT_NOT_FOUND', 'PROTECTED_ACCOUNT', 'A
 
 /** Texte à taper pour confirmer un lot de `n` comptes : « SUPPRIMER n ». */
 export const bulkConfirmText = (n) => `SUPPRIMER ${n}`;
+/** Suppression forcée (comptes avec équipe, validée par le fondateur le 15/12/2026) : « FORCER n ». */
+export const bulkForceConfirmText = (n) => `FORCER ${n}`;
 const normalizeConfirm = (t) => String(t ?? '').trim().replace(/\s+/g, ' ');
 
 export class AccountClosureError extends Error {
@@ -90,6 +92,21 @@ const defaultDeps = () => ({
       CompanyMembership.countDocuments({ companyId: { $in: ids }, userId: { $ne: oid(userId) } }),
     ]);
     return agents + members;
+  },
+  /**
+   * Suppression forcée : détache les autres membres de ces sociétés (ils gardent leur propre compte). Agents : lien d'employeur
+   * et emplois retirés ; accès invités (CompanyMembership) supprimés. Renvoie le nombre de comptes détachés.
+   */
+  detachMembers: async (companyIds, userId) => {
+    if (!companyIds.length) return 0;
+    const ids = companyIds.map(oid);
+    const self = oid(userId);
+    const [a, b, c] = await Promise.all([
+      User.updateMany({ _id: { $ne: self }, employerCompanyId: { $in: ids } }, { $unset: { employerCompanyId: '' } }),
+      User.updateMany({ _id: { $ne: self }, 'employments.companyId': { $in: ids } }, { $pull: { employments: { companyId: { $in: ids } } } }),
+      CompanyMembership.deleteMany({ companyId: { $in: ids }, userId: { $ne: self } }),
+    ]);
+    return (a?.modifiedCount || 0) + (b?.modifiedCount || 0) + (c?.deletedCount || 0);
   },
   purgeOrchestrator: async ({ userId, companyIds }) => {
     const origin = orchestratorOrigin();
@@ -225,7 +242,7 @@ export function createAccountClosureService(overrides = {}) {
      * Supprime définitivement un compte. `actor` : `{ type: 'admin', userId }` (l'admin a retapé l'email : `confirmEmail`) ou
      * `{ type: 'self' }` (l'abonné a saisi son email et son mot de passe : `email`, `password`).
      */
-    async deleteAccount({ userId, actor, confirmEmail, email, password, product }) {
+    async deleteAccount({ userId, actor, confirmEmail, email, password, product, force = false }) {
       const user = await d.findUser(userId);
       if (!user) throw new AccountClosureError(404, 'USER_NOT_FOUND', 'User not found');
       if (actor?.type === 'self') {
@@ -243,8 +260,13 @@ export function createAccountClosureService(overrides = {}) {
       guardTarget(user);
 
       const companyIds = await d.ownedCompanyIds(user._id);
+      let membersDetached = 0;
       if ((await d.otherMembersCount(companyIds, user._id)) > 0) {
-        throw new AccountClosureError(409, 'COMPANY_HAS_MEMBERS', 'This account owns a company with other members');
+        // Seul un administrateur peut forcer : les membres sont détachés, puis le compte est supprimé comme d'habitude.
+        if (!(force === true && actor.type === 'admin')) {
+          throw new AccountClosureError(409, 'COMPANY_HAS_MEMBERS', 'This account owns a company with other members');
+        }
+        membersDetached = await d.detachMembers(companyIds, user._id);
       }
 
       // Offre du compte pour l'e-mail de confirmation : celle envoyée par le portail (suppression par l'abonné), sinon lue avant la purge.
@@ -275,6 +297,7 @@ export function createAccountClosureService(overrides = {}) {
           ? { type: 'admin', adminId: actor.userId ? String(actor.userId) : null, ...(actor.batchId ? { batchId: String(actor.batchId) } : {}) }
           : { type: 'self', ...(actor.type === 'self-email-code' ? { method: 'email-code' } : {}) },
         ...summary,
+        ...(force === true && actor.type === 'admin' ? { forced: true, membersDetached } : {}),
       });
       const deletedEmail = user.email;
       await d.deleteRegistrationData({ userId: String(user._id), email: deletedEmail, companyIds });
@@ -301,7 +324,7 @@ export function createAccountClosureService(overrides = {}) {
      * unitaire (orchestrateur, journal, effacement, e-mail selon l'offre, mêmes refus). La saisie « SUPPRIMER n » remplace l'email
      * retapé. Un échec n'arrête jamais le lot. Une ligne de journal par compte (account_deletions, par deleteAccount) + une pour le lot.
      */
-    async bulkDeleteAccounts({ userIds, confirmText, admin }) {
+    async bulkDeleteAccounts({ userIds, confirmText, admin, force = false }) {
       if (!Array.isArray(userIds) || userIds.length === 0
         || userIds.some((id) => typeof id !== 'string' || id.trim() === '')) {
         throw new AccountClosureError(400, 'INVALID_USER_IDS', '`userIds` must be a non-empty array of ids');
@@ -311,8 +334,9 @@ export function createAccountClosureService(overrides = {}) {
       if (ids.length > BULK_DELETE_MAX) {
         throw new AccountClosureError(400, 'TOO_MANY_USERS', `At most ${BULK_DELETE_MAX} accounts per batch`);
       }
-      if (normalizeConfirm(confirmText) !== bulkConfirmText(ids.length)) {
-        throw new AccountClosureError(400, 'CONFIRMATION_MISMATCH', `Type "${bulkConfirmText(ids.length)}" to confirm`);
+      const expected = force === true ? bulkForceConfirmText(ids.length) : bulkConfirmText(ids.length);
+      if (normalizeConfirm(confirmText) !== expected) {
+        throw new AccountClosureError(400, 'CONFIRMATION_MISMATCH', `Type "${expected}" to confirm`);
       }
 
       const adminId = admin?.userId ? String(admin.userId) : null;
@@ -326,7 +350,7 @@ export function createAccountClosureService(overrides = {}) {
           if (!user) return { userId, email, status: 'refused', code: 'ACCOUNT_NOT_FOUND' };
           email = user.email || null;
           // Même chemin que la suppression unitaire : l'email du compte tient lieu de saisie (le lot est confirmé par « SUPPRIMER n »).
-          const out = await service.deleteAccount({ userId, actor: { type: 'admin', userId: adminId, batchId }, confirmEmail: user.email });
+          const out = await service.deleteAccount({ userId, actor: { type: 'admin', userId: adminId, batchId }, confirmEmail: user.email, force: force === true });
           return { userId, email, status: 'deleted', confirmationEmailSent: out.confirmationEmailSent === true };
         } catch (err) {
           const code = err?.code === 'USER_NOT_FOUND' ? 'ACCOUNT_NOT_FOUND' : (err instanceof AccountClosureError ? err.code : 'ACCOUNT_CLOSURE_FAILED');
@@ -354,7 +378,7 @@ export function createAccountClosureService(overrides = {}) {
       };
       // Ligne du lot, sans donnée personnelle : qui, quand, combien.
       try {
-        await d.recordAudit({ action: 'accounts_bulk_deleted', batchId, adminId, at: startedAt, finishedAt: d.now(), ...totals });
+        await d.recordAudit({ action: force === true ? 'accounts_bulk_force_deleted' : 'accounts_bulk_deleted', batchId, adminId, at: startedAt, finishedAt: d.now(), ...totals });
       } catch (err) {
         d.log(`[account-closure] journal du lot ${batchId} non écrit : ${err?.message || err}`);
       }
