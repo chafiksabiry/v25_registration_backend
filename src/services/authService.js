@@ -18,6 +18,7 @@ import { hashReengagementToken, generateReengagementToken } from '../utils/reeng
 import { pickSignup } from '../utils/signupJourney.js';
 import { stampJourney } from './signupJourney.js';
 import { isClaimableAppSignup } from '../utils/appSignup.js';
+import { loadAccountOffer } from './accountOffer.js';
 import {
   normalizeEmail,
   isValidEmail,
@@ -41,6 +42,20 @@ export function assertAccountEnabled(user) {
 }
 
 // Client initialized lazily inside methods to ensure env vars are loaded
+/** Offre réelle du compte ('nomad' | 'cloud' | null) ; jamais d'erreur (la connexion ne doit pas en dépendre). */
+async function accountOfferOf(user) {
+  if (!['call-center', 'company'].includes(user.typeUser)) return null;
+  try {
+    const db = mongoose.connection.db;
+    if (!db) return null;
+    const r = await loadAccountOffer(db, user._id, { signup: user.signup || null });
+    return r?.offer || null;
+  } catch (error) {
+    console.error('checkUserType: offre illisible:', error.message);
+    return null;
+  }
+}
+
 class AuthService {
   generateVerificationCode() {
     return Math.floor(100000 + Math.random() * 900000).toString();
@@ -893,6 +908,8 @@ class AuthService {
       employerCompanyId: user.typeUser === 'rep' ? defaultCenter : (user.employerCompanyId ? String(user.employerCompanyId) : null),
       employments: user.typeUser === 'rep' ? activeEmployments(user).map((e) => e.companyId) : [],
       product,
+      // Offre réelle (NOMAD / CLOUD) : la connexion choisit l'espace d'après elle, quelle que soit la page de connexion.
+      offer: await accountOfferOf(user),
     };
   }
 
