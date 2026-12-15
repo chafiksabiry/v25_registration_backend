@@ -27,12 +27,13 @@ function makeUser(n, over = {}) {
 
 /** Service réel (createAccountClosureService) avec des dépendances simulées ; `failFor` : comptes dont l'orchestrateur échoue. */
 function makeEnv({ users = [], members = {}, failFor = new Set(), mailFails = new Set(), auditFails = false } = {}) {
-  const log = { audits: [], deletions: [], purged: [], deleted: [], mails: [], errors: [], active: 0, maxActive: 0 };
+  const log = { detached: [], audits: [], deletions: [], purged: [], deleted: [], mails: [], errors: [], active: 0, maxActive: 0 };
   const store = new Map(users.map((u) => [String(u._id), u]));
   const svc = createAccountClosureService({
     findUser: async (uid) => store.get(String(uid)) || null,
     ownedCompanyIds: async (uid) => [`c-${uid}`],
     otherMembersCount: async (companyIds) => members[companyIds[0]] || 0,
+    detachMembers: async (companyIds) => { log.detached.push(companyIds[0]); return members[companyIds[0]] || 0; },
     accountProduct: async () => 'nomad',
     purgeOrchestrator: async (args) => {
       log.active += 1;
@@ -225,4 +226,42 @@ test('liste des utilisateurs : le compte de démonstration Apple est signalé pr
   const { markProtected } = await import('../services/adminService.js');
   const rows = markProtected([{ email: 'Chafik.Sabiry4apple@harx.ai' }, { email: 'compte1@exemple.fr' }]);
   assert.deepEqual(rows.map((r) => r.protectedAccount), [true, false]);
+});
+
+test('suppression forcée : « FORCER n » exigé ; les membres sont détachés puis le compte est supprimé, journal marqué « forced »', async () => {
+  const users = [makeUser(1), makeUser(2)];
+  const { svc, log } = makeEnv({ users, members: { [`c-${id(1)}`]: 3 } });
+  const ids = [id(1), id(2)];
+  await assert.rejects(() => svc.bulkDeleteAccounts({ userIds: ids, confirmText: 'SUPPRIMER 2', admin, force: true }), (e) => e.code === 'CONFIRMATION_MISMATCH');
+  assert.equal(log.purged.length, 0);
+  const out = await svc.bulkDeleteAccounts({ userIds: ids, confirmText: 'FORCER 2', admin, force: true });
+  assert.deepEqual(out.totals, { requested: 2, deleted: 2, refused: 0, failed: 0 });
+  assert.deepEqual(log.detached, [`c-${id(1)}`]);
+  const forced = log.deletions.find((d) => d.userId === id(1));
+  assert.equal(forced.forced, true);
+  assert.equal(forced.membersDetached, 3);
+  assert.equal(log.deletions.find((d) => d.userId === id(2)).forced, true);
+  assert.equal(log.audits.at(-1).action, 'accounts_bulk_force_deleted');
+});
+
+test('sans force, un compte avec équipe reste refusé et rien n’est détaché', async () => {
+  const { svc, log } = makeEnv({ users: [makeUser(1)], members: { [`c-${id(1)}`]: 2 } });
+  const out = await svc.bulkDeleteAccounts({ userIds: [id(1)], confirmText: 'SUPPRIMER 1', admin });
+  assert.equal(out.results[0].code, 'COMPANY_HAS_MEMBERS');
+  assert.equal(log.detached.length, 0);
+});
+
+test('un abonné ne peut jamais forcer : COMPANY_HAS_MEMBERS même avec force', async () => {
+  const user = makeUser(1, { comparePassword: async () => true });
+  const { svc, log } = makeEnv({ users: [user], members: { [`c-${id(1)}`]: 1 } });
+  await assert.rejects(() => svc.deleteAccount({ userId: id(1), actor: { type: 'self' }, email: user.email, password: 'x', force: true }), (e) => e.code === 'COMPANY_HAS_MEMBERS');
+  assert.equal(log.detached.length, 0);
+});
+
+test('les comptes protégés et administrateurs restent refusés même en forçant', async () => {
+  const { svc, log } = makeEnv({ users: [makeUser(1, { typeUser: 'admin' })], members: { [`c-${id(1)}`]: 2 } });
+  const out = await svc.bulkDeleteAccounts({ userIds: [id(1)], confirmText: 'FORCER 1', admin, force: true });
+  assert.equal(out.results[0].status, 'refused');
+  assert.notEqual(out.results[0].code, 'COMPANY_HAS_MEMBERS');
+  assert.equal(log.detached.length, 0);
 });

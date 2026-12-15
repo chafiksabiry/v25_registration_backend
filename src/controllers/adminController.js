@@ -271,6 +271,8 @@ export const adminBulkDeleteUsers = async (req, res) => {
       userIds: req.body?.userIds,
       confirmText: req.body?.confirmText,
       admin: { userId: tokenUserId(req.user) },
+      // Suppression forcée des comptes avec équipe : `force: true` + « FORCER n ».
+      force: req.body?.force === true,
     });
     res.status(200).json({ success: true, data });
   } catch (error) {
