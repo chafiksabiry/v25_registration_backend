@@ -18,6 +18,7 @@ import {
   relanceDryRun,
   unsubscribeUrl,
   validateAppSignup,
+  isClaimableAppSignup,
   verifyUnsubscribeToken,
 } from '../utils/appSignup.js';
 
@@ -26,7 +27,7 @@ import {
  * Les accès à la base et l'envoi d'e-mails sont injectables (tests sans base ni envoi réel).
  */
 
-/** Réponse unique, que le compte vienne d'être créé ou que l'e-mail existe déjà (on ne révèle jamais l'existence d'un compte). */
+/** Réponse d'une inscription acceptée (compte créé, ou compte de l'app pas encore activé : e-mail d'activation renvoyé). */
 export const APP_SIGNUP_RESPONSE = Object.freeze({ success: true, code: 'APP_SIGNUP_ACCEPTED' });
 const LOCK_MS = 10 * 60 * 1000;
 const BATCH = 200;
@@ -57,6 +58,9 @@ export function buildAppEmail(user, step, env = process.env) {
   const headers = unsub ? { 'List-Unsubscribe': `<${unsub}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } : undefined;
   return { to: user.email, subject: message.subject, text: message.text, html: message.html, ...(headers ? { headers } : {}) };
 }
+
+/** Délai minimal entre deux renvois de l'e-mail d'activation à un même compte non activé. */
+export const ACTIVATION_RESEND_MIN_MS = 10 * 60 * 1000;
 
 const defaultDeps = () => ({
   now: () => new Date(),
@@ -102,6 +106,25 @@ export function createAppSignupService(overrides = {}) {
     }
   }
 
+  /** Renvoi de l'e-mail d'activation à un compte non activé : verrou atomique de 10 minutes (deux demandes rapprochées : un seul envoi). */
+  async function resendActivation(user) {
+    try {
+      const now = d.now();
+      const since = new Date(now.getTime() - ACTIVATION_RESEND_MIN_MS);
+      const lock = await d.updateUser(
+        { _id: user._id, isVerified: { $ne: true }, $or: [{ 'appSignup.activationResentAt': null }, { 'appSignup.activationResentAt': { $lt: since } }] },
+        { $set: { 'appSignup.activationResentAt': now } },
+      );
+      if (!lock || !(lock.modifiedCount ?? lock.nModified ?? 0)) return false;
+      await d.sendEmail(buildAppEmail(user, 1, d.env));
+      d.log(`[app-signup] e-mail d'activation renvoyé (compte ${String(user._id)})`);
+      return true;
+    } catch (err) {
+      d.log(`[app-signup] e-mail d'activation non renvoyé (compte ${String(user._id)}) : ${err?.message || err}`);
+      return false;
+    }
+  }
+
   return {
     /**
      * @returns {Promise<{ response: object, created: boolean, background: Promise<unknown> }>} `background` : envoi de l'e-mail 1,
@@ -112,7 +135,13 @@ export function createAppSignupService(overrides = {}) {
       if (!v.ok) throw new AppSignupError(400, v.code, v.field);
       const { firstName, email, country, lang, consent } = v.value;
       const existing = await d.findUserByEmail(email);
-      if (existing) return { response: APP_SIGNUP_RESPONSE, created: false, background: Promise.resolve(null) };
+      // E-mail déjà connu (décision du fondateur du 16/12/2026, après le cas d'un client qui attendait un e-mail qui ne venait jamais) :
+      //  - compte créé dans l'app et pas encore activé : l'e-mail d'activation est renvoyé (au plus une fois toutes les 10 minutes) ;
+      //  - tout autre compte : refus 409 ACCOUNT_EXISTS, l'app propose de se connecter (ou « mot de passe oublié »).
+      if (existing) {
+        if (isClaimableAppSignup(existing)) return { response: APP_SIGNUP_RESPONSE, created: false, background: resendActivation(existing) };
+        throw new AppSignupError(409, 'ACCOUNT_EXISTS', 'email');
+      }
       const now = d.now();
       let user;
       try {
@@ -123,6 +152,9 @@ export function createAppSignupService(overrides = {}) {
           password: crypto.randomBytes(32).toString('hex'),
           signup: pickSignup({ entry: APP_SIGNUP_ENTRY, lang, country }, { now }),
           journey: { account_created: now },
+          // Même type que l'inscription NOMAD du site (RegisterNomadScreen, defaultUserType « call-center ») : la connexion mène au
+          // parcours NOMAD, jamais à l'espace entreprise (/company).
+          typeUser: 'call-center',
           isVerified: false,
           appSignup: appSignupRecord({ consent, now }),
           ipHistory: [{ ip: req ? getClientIp(req) : null, action: 'register' }],

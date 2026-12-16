@@ -280,6 +280,8 @@ const userSchema = new mongoose.Schema({
         at: { type: Date, default: null },
         pending: { type: Boolean, default: false },
         claimedAt: { type: Date, default: null },
+        /** Dernier renvoi de l'e-mail d'activation (même e-mail saisi à nouveau dans l'app) : au plus un toutes les 10 minutes. */
+        activationResentAt: { type: Date, default: null },
         consent: { type: Boolean, default: false },
         consentAt: { type: Date, default: null },
         consentSource: { type: String, default: null },
