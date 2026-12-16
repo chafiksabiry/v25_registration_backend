@@ -53,7 +53,7 @@ async function profileFromOwnerOffer(companyId) {
     const c = await db.collection('companies').findOne({ _id: oid(companyId) }, { projection: { userId: 1 } });
     if (!c?.userId) return null;
     const owner = await User.findById(c.userId).select('typeUser signup').lean();
-    if (!owner || !['call-center', 'company'].includes(owner.typeUser)) return null;
+    if (!owner || (owner.typeUser != null && !['call-center', 'company'].includes(owner.typeUser))) return null;
     const r = await loadAccountOffer(db, owner._id, { signup: owner.signup || null });
     return r?.offer === 'nomad' ? 'solo' : null;
   } catch (error) {
