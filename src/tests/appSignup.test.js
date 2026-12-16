@@ -49,6 +49,7 @@ function fakeDb(users = []) {
     const val = k.split('.').reduce((o, p) => (o == null ? undefined : o[p]), u);
     if (v && typeof v === 'object' && !(v instanceof Date) && !(v instanceof mongoose.Types.ObjectId)) {
       if ('$lt' in v) return val != null && val < v.$lt;
+      if ('$ne' in v) return val !== v.$ne;
       if ('$exists' in v) return (val !== undefined) === v.$exists;
     }
     if (v instanceof mongoose.Types.ObjectId || k === '_id') return String(val) === String(v);
@@ -92,6 +93,8 @@ test('création : compte NOMAD en attente, accord stocké, e-mail 1 avec désabo
   assert.equal(u.fullName, 'Alex');
   assert.equal(u.isVerified, false);
   assert.equal(u.signup.offer, 'nomad');
+  // Parcours NOMAD distinct de l'espace entreprise : même type que l'inscription NOMAD du site.
+  assert.equal(u.typeUser, 'call-center');
   assert.equal(u.appSignup.consent, true);
   assert.equal(u.appSignup.consentSource, 'ios-app');
   assert.ok(u.appSignup.consentAt instanceof Date);
@@ -113,18 +116,24 @@ test('création sans accord : e-mail d’activation seul, sans lien ni en-tête 
   assert.equal(relanceDecision(db.users[0], { now: new Date(T0.getTime() + 30 * H) }).reason, 'no_consent');
 });
 
-test('idempotent : e-mail existant -> même réponse, aucun compte modifié, aucun e-mail (ni course sur l’index unique)', async () => {
+test('e-mail d’un compte existant (activé, ou créé ailleurs que dans l’app) : refus 409 ACCOUNT_EXISTS, rien modifié, aucun e-mail', async () => {
+  for (const existing of [
+    { _id: new mongoose.Types.ObjectId(), email: 'alex@example.com', fullName: 'Old', isVerified: true },
+    { _id: new mongoose.Types.ObjectId(), email: 'alex@example.com', fullName: 'Web', isVerified: false },
+    { _id: new mongoose.Types.ObjectId(), email: 'alex@example.com', fullName: 'App activée', isVerified: true, appSignup: { source: 'ios-app', pending: true } },
+  ]) {
+    const db = fakeDb([existing]);
+    const svc = createAppSignupService(db.deps());
+    await assert.rejects(svc.signup(body()), (e) => e instanceof AppSignupError && e.statusCode === 409 && e.code === 'ACCOUNT_EXISTS' && e.field === 'email');
+    assert.equal(db.users.length, 1);
+    assert.equal(db.sent.length, 0);
+    assert.equal(db.updates.length, 0);
+  }
+});
+
+test('course sur l’index unique (deux demandes simultanées) : même réponse acceptée, aucun second compte ni e-mail', async () => {
   const existing = { _id: new mongoose.Types.ObjectId(), email: 'alex@example.com', fullName: 'Old', isVerified: true };
   const db = fakeDb([existing]);
-  const svc = createAppSignupService(db.deps());
-  const r = await svc.signup(body());
-  await r.background;
-  assert.deepEqual(r.response, APP_SIGNUP_RESPONSE);
-  assert.equal(r.created, false);
-  assert.equal(db.users.length, 1);
-  assert.equal(db.sent.length, 0);
-  assert.equal(db.updates.length, 0);
-  // Course : la recherche ne voit rien, l'index unique refuse.
   const svc2 = createAppSignupService(db.deps({ findUserByEmail: async () => null }));
   const r2 = await svc2.signup(body());
   assert.deepEqual(r2.response, APP_SIGNUP_RESPONSE);
@@ -311,4 +320,36 @@ test('reprise par l’inscription web : seulement un compte de l’app en attent
   assert.equal(isClaimableAppSignup({ ...pending, appSignup: { source: 'ios-app', pending: false } }), false);
   assert.equal(isClaimableAppSignup({ isVerified: false }), false);
   assert.equal(isClaimableAppSignup(null), false);
+});
+
+test('compte créé dans l’app mais jamais activé, même e-mail saisi à nouveau : e-mail d’activation renvoyé, au plus une fois en 10 minutes', async () => {
+  const existing = { _id: new mongoose.Types.ObjectId(), email: 'alex@example.com', fullName: 'Alex', isVerified: false, signup: { lang: 'fr', country: 'FR' }, appSignup: { source: 'ios-app', pending: true, consent: true } };
+  let now = T0;
+  const db = fakeDb([existing]);
+  const svc = createAppSignupService(db.deps({ now: () => now }));
+  const r = await svc.signup(body());
+  assert.deepEqual(r.response, APP_SIGNUP_RESPONSE);
+  assert.equal(r.created, false);
+  assert.equal(await r.background, true);
+  assert.equal(db.sent.length, 1);
+  assert.equal(db.sent[0].to, 'alex@example.com');
+  // Deuxième demande 2 minutes après : rien.
+  now = new Date(T0.getTime() + 2 * 60 * 1000);
+  assert.equal(await (await svc.signup(body())).background, false);
+  assert.equal(db.sent.length, 1);
+  // 11 minutes après : renvoyé.
+  now = new Date(T0.getTime() + 11 * 60 * 1000);
+  assert.equal(await (await svc.signup(body())).background, true);
+  assert.equal(db.sent.length, 2);
+  assert.equal(db.users.length, 1);
+});
+
+test('renvoi de l’activation : un échec d’envoi est journalisé, la réponse reste la même', async () => {
+  const existing = { _id: new mongoose.Types.ObjectId(), email: 'alex@example.com', fullName: 'Alex', isVerified: false, appSignup: { source: 'ios-app', pending: true, consent: false } };
+  const db = fakeDb([existing]);
+  const svc = createAppSignupService(db.deps({ sendEmail: async () => { throw new Error('smtp down'); } }));
+  const r = await svc.signup(body());
+  assert.deepEqual(r.response, APP_SIGNUP_RESPONSE);
+  assert.equal(await r.background, false);
+  assert.ok(db.logs.some((l) => /non renvoyé.*smtp down/.test(l)));
 });
