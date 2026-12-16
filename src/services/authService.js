@@ -44,7 +44,8 @@ export function assertAccountEnabled(user) {
 // Client initialized lazily inside methods to ensure env vars are loaded
 /** Offre réelle du compte ('nomad' | 'cloud' | null) ; jamais d'erreur (la connexion ne doit pas en dépendre). */
 async function accountOfferOf(user) {
-  if (!['call-center', 'company'].includes(user.typeUser)) return null;
+  // Compte sans type (créé dans l'app avant le 16/12/2026) : son offre compte aussi (NOMAD -> parcours NOMAD à la connexion, jamais /company).
+  if (user.typeUser != null && !['call-center', 'company'].includes(user.typeUser)) return null;
   try {
     const db = mongoose.connection.db;
     if (!db) return null;
