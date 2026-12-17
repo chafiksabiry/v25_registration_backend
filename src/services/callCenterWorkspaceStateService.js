@@ -6,6 +6,7 @@ import { hasEmployment } from '../utils/employments.js';
 import { normalizeContactInput } from './callCenterCompanyProfileValidation.js';
 import { normalizeWorkspaceInput, writableParts } from './callCenterWorkspaceStateValidation.js';
 import { stampJourneyForCompany, workspaceMilestones } from './signupJourney.js';
+import { loadAccountOffer } from './accountOffer.js';
 
 function fail(statusCode, message) {
   const err = new Error(message);
@@ -38,7 +39,27 @@ export async function getWorkspaceState(callerUserId, companyId) {
     CallCenterWorkspaceState.findOne({ companyId: oid(companyId), scope: 'company', userId: null }).lean(),
     CallCenterWorkspaceState.findOne({ companyId: oid(companyId), scope: 'user', userId: oid(callerUserId) }).lean(),
   ]);
-  return { company: company?.data ?? {}, user: user?.data ?? {}, exists: { company: Boolean(company), user: Boolean(user) } };
+  const data = company?.data ?? {};
+  // Profil pas encore enregistré par le portail (compte créé dans l'app, navigateur neuf) : déduit de l'offre du titulaire, pour qu'un compte
+  // NOMAD n'arrive jamais sur le parcours CLOUD (16/12/2026). Lecture seulement : rien n'est écrit ici.
+  const accountProfile = data.accountProfile ? null : await profileFromOwnerOffer(companyId);
+  return { company: accountProfile ? { ...data, accountProfile } : data, user: user?.data ?? {}, exists: { company: Boolean(company), user: Boolean(user) } };
+}
+
+/** « solo » si le titulaire de la société est un compte NOMAD (même règle que la connexion), sinon null ; jamais d'erreur. */
+async function profileFromOwnerOffer(companyId) {
+  try {
+    const db = mongoose.connection.db;
+    const c = await db.collection('companies').findOne({ _id: oid(companyId) }, { projection: { userId: 1 } });
+    if (!c?.userId) return null;
+    const owner = await User.findById(c.userId).select('typeUser signup').lean();
+    if (!owner || (owner.typeUser != null && !['call-center', 'company'].includes(owner.typeUser))) return null;
+    const r = await loadAccountOffer(db, owner._id, { signup: owner.signup || null });
+    return r?.offer === 'nomad' ? 'solo' : null;
+  } catch (error) {
+    console.error('workspace-state: offre du titulaire illisible:', error.message);
+    return null;
+  }
 }
 
 /** Enregistre les clés reçues (les autres sont conservées) ; refuse tout le corps si une partie est invalide. */

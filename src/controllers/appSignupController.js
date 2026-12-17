@@ -23,7 +23,8 @@ function page(lang, body) {
     + `<body style="margin:0;background:#050814;color:#fff;font-family:Inter,Segoe UI,Arial,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;"><main style="max-width:420px;padding:24px;text-align:center;">${body}</main></body></html>`;
 }
 
-/** POST /api/auth/app-signup : { firstName, email, country, lang, consent } -> 200 identique que l'e-mail existe ou non. */
+/** POST /api/auth/app-signup : { firstName, email, country, lang, consent } -> 200 (compte créé, ou compte de l'app non activé : e-mail
+ * d'activation renvoyé), 409 ACCOUNT_EXISTS (e-mail d'un compte existant : l'app propose de se connecter). */
 export const appSignup = async (req, res) => {
   try {
     const { response, background } = await appSignupService.signup(req.body, req);
