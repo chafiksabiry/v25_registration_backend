@@ -13,6 +13,7 @@ import plansRoutes from './routes/plansRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import newsletterRoutes from './routes/newsletterRoutes.js';
 import countryWaitlistRoutes from './routes/countryWaitlistRoutes.js';
+import quizRoutes from './routes/quizRoutes.js';
 import callCenterRoutes from './routes/callCenterRoutes.js';
 import agentInvitationRoutes from './routes/agentInvitationRoutes.js';
 import companyMemberRoutes from './routes/companyMemberRoutes.js';
@@ -77,6 +78,16 @@ app.get('/email/nomad-wordmark.png', (_req, res) => {
   res.sendFile(nomadWordmarkPath);
 });
 
+// Mot-symbole EXPAT des e-mails du quiz (447x52 @3x).
+const expatWordmarkPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'assets', 'expat-wordmark-email.png');
+app.get('/email/expat-wordmark.png', (_req, res) => {
+  res.set('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.set('Access-Control-Allow-Origin', '*');
+  res.set('Cache-Control', 'public, max-age=86400');
+  res.type('png');
+  res.sendFile(expatWordmarkPath);
+});
+
 app.get('/email/harx-banner.jpg', (_req, res) => {
   res.set('Cross-Origin-Resource-Policy', 'cross-origin');
   res.set('Access-Control-Allow-Origin', '*');
@@ -131,6 +142,7 @@ app.use('/api/plans', plansRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/newsletter', newsletterRoutes);
 app.use('/api/country-waitlist', countryWaitlistRoutes);
+app.use('/api/quiz', quizRoutes);
 app.use('/api/call-center', callCenterRoutes);
 app.use('/api/agent-invitations', agentInvitationRoutes);
 app.use('/api/company-members', companyMemberRoutes);
