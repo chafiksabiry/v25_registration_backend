@@ -48,12 +48,12 @@ export const unsubscribePage = (req, res) => {
 };
 
 /** POST : désabonnement en un clic (RFC 8058, List-Unsubscribe-Post) ou bouton de la page. */
-export const unsubscribe = async (req, res) => {
+export const unsubscribeWith = (run) => async (req, res) => {
   const lang = pageLang(req);
   const T = PAGE_TEXT[lang];
   const t = typeof req.query?.t === 'string' ? req.query.t : (typeof req.body?.t === 'string' ? req.body.t : '');
   try {
-    const ok = await appSignupService.unsubscribe(t);
+    const ok = await run(t);
     res.set('Cache-Control', 'no-store');
     res.status(ok ? 200 : 400).type('html').send(page(lang, `<p style="font-size:18px;line-height:1.5;">${escape(ok ? T.done : T.bad)}</p>`));
   } catch (error) {
@@ -61,6 +61,8 @@ export const unsubscribe = async (req, res) => {
     res.status(500).type('html').send(page(lang, `<p>${escape(T.bad)}</p>`));
   }
 };
+
+export const unsubscribe = unsubscribeWith((t) => appSignupService.unsubscribe(t));
 
 /** POST /api/auth/account-deletion/request : { email, lang } -> 200 identique que le compte existe ou non. */
 export const requestAccountDeletion = async (req, res) => {
