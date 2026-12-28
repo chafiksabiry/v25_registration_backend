@@ -5,6 +5,7 @@
 const PAID = ['active', 'trialing'];
 const RELEASED = ['released', 'terminated', 'deleted', 'cancelled', 'canceled', 'failed'];
 const CANADA = /^\+1(204|226|236|249|250|263|289|306|343|354|365|367|368|382|403|416|418|428|431|437|438|450|468|474|506|514|519|548|579|581|584|587|604|613|639|647|672|683|705|709|742|753|778|780|782|807|819|825|867|873|879|902|905)/;
+const OTHER_ENV = { production: 'Numéro de production', recette: 'Numéro de recette' };
 const TTL_MS = 5 * 60 * 1000;
 const ORDER = ['missing', 'unpaid', 'line_canceled', 'orphan', 'misrouted', 'shared'];
 
@@ -40,8 +41,8 @@ export function reconcile({ suppliers, lines, trials = [], senders = [], environ
     if (!l) {
       if (trials.includes(n.number)) usage = 'Appels d’essai HARX';
       else if (senders.includes(n.number)) usage = 'SMS de validation HARX';
-      // Compte fournisseur partagé : hors production, un numéro branché sur la production n'est pas un écart.
-      else if (environment !== 'production' && n.route === 'production') usage = 'Numéro de production';
+      // Compte fournisseur partagé par la recette et la production : un numéro branché sur l'autre environnement n'est pas un écart.
+      else if (OTHER_ENV[n.route] && n.route !== environment) usage = OTHER_ENV[n.route];
       else situations.push('orphan');
     } else {
       if (!l.client) situations.push('orphan');
