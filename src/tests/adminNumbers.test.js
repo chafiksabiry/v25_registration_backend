@@ -23,6 +23,10 @@ test('numéros de service et application connectée ne sont pas des écarts', ()
 test('en recette, un numéro de production n’est pas un écart', () => {
   assert.deepEqual(sit([T('+1'), T('+2', 'recette')], [L('+2')], { environment: 'recette' }), [[], []]);
 });
+test('en production, un numéro branché sur la recette n’est pas un écart', () => {
+  const [item] = reconcile({ suppliers: { twilio: [T('+1', 'recette')], telnyx: [] }, lines: [] });
+  assert.deepEqual([item.usage, item.situations], ['Numéro de recette', []]);
+});
 test('utilitaires', () => {
   assert.equal(routeOf('https://back-recette.up.railway.app/x'), 'recette');
   assert.equal(routeOf(''), 'none');
