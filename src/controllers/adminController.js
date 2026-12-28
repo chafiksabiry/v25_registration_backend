@@ -65,6 +65,20 @@ export const adminUsers = async (req, res) => {
   }
 };
 
+/** Contrôle des numéros : fournisseurs (Twilio, Telnyx) face à la facturation HARX. ?refresh=1 relit tout. */
+export const adminNumbers = async (req, res) => {
+  try {
+    const { numbersControl } = await import('../services/adminNumbers.js');
+    const mongoose = (await import('mongoose')).default;
+    const data = await numbersControl(mongoose.connection.db, { refresh: req.query.refresh === '1' });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    console.error('[admin-numeros] échec :', String(error?.message || '').slice(0, 200));
+    res.status(500).json({ message: 'Impossible de lire le contrôle des numéros.' });
+  }
+};
+
 export const adminCallLog = async (req, res) => {
   try {
     const { listAdminCalls } = await import('../services/adminCallLog.js');
