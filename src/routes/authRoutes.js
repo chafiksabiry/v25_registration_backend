@@ -4,6 +4,9 @@ import rateLimit from 'express-rate-limit';
 import { authenticate, optionalAuthenticate, requireBodySelfOrAdmin } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/requireAdmin.js';
 import { appSignup, unsubscribe, unsubscribePage, requestAccountDeletion, confirmAccountDeletion } from '../controllers/appSignupController.js';
+import {
+  nomadSignup, nomadResume, nomadEmailSend, nomadEmailConfirm, nomadPassword, nomadPhoneSend, nomadPhoneConfirm,
+} from '../controllers/nomadQuickSignupController.js';
 
 const router = express.Router();
 
@@ -34,6 +37,16 @@ router.post('/app-signup', appSignupLimiter, appSignup);
 // Désabonnement des relances (lien et en-tête List-Unsubscribe des e-mails) : GET affiche, POST désabonne (un clic, RFC 8058).
 router.get('/app-signup/unsubscribe', unsubscribePage);
 router.post('/app-signup/unsubscribe', express.urlencoded({ extended: false, limit: '2kb' }), unsubscribe);
+// Compte NOMAD / EXPAT ouvert avec un e-mail seul, puis activation après le paiement (services/nomadQuickSignupService.js).
+const perHour = (max) => rateLimit({ windowMs: 60 * 60 * 1000, max, standardHeaders: true, legacyHeaders: false, message: { success: false, code: 'RATE_LIMITED' } });
+const nomadCodeLimiter = perHour(Number(process.env.RATE_LIMIT_NOMAD_CODES_MAX || 40));
+router.post('/nomad/signup', perHour(Number(process.env.RATE_LIMIT_NOMAD_SIGNUP_MAX || 10)), nomadSignup);
+router.post('/nomad/resume', perHour(30), nomadResume);
+router.post('/nomad/email/send', nomadCodeLimiter, authenticate, nomadEmailSend);
+router.post('/nomad/email/confirm', nomadCodeLimiter, authenticate, nomadEmailConfirm);
+router.post('/nomad/password', nomadCodeLimiter, authenticate, nomadPassword);
+router.post('/nomad/phone/send', nomadCodeLimiter, authenticate, nomadPhoneSend);
+router.post('/nomad/phone/confirm', nomadCodeLimiter, authenticate, nomadPhoneConfirm);
 // Suppression du compte confirmée par un code e-mail (app mobile, connecté ou non) : services/accountDeletionCodeService.js.
 const deletionRequestLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
