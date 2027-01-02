@@ -462,7 +462,10 @@ class AuthService {
           'verificationCode.code': '',
           'verificationCode.expiresAt': '',
         },
+        // Compte ouvert avec un e-mail seul (« mot de passe oublié » avant l'activation) : ce code prouve la boîte.
+        ...(user.passwordPending === true ? { $set: { isVerified: true } } : {}),
       });
+      if (user.passwordPending === true) user.isVerified = true;
       await stampJourney(user._id, 'email_verified');
 
       // Générer un token et le retourner avec les informations utilisateur
@@ -636,6 +639,8 @@ class AuthService {
       if (user.isVerified) {
         return { success: true, message: 'Account is already verified' };
       }
+      // Compte ouvert avec un e-mail seul : sa session ne prouve pas la boîte, seul le code e-mail le fait.
+      if (user.passwordPending === true) throw new Error('Email code required');
 
       // Mettre à jour le champ isVerified à true
       await userRepository.update(user._id, {
@@ -686,7 +691,15 @@ class AuthService {
       throw error;
     }
 
+    if (user.passwordPending === true && !user.isVerified) {
+      const error = new Error('Email not verified');
+      error.statusCode = 403;
+      error.code = 'EMAIL_NOT_VERIFIED';
+      throw error;
+    }
+
     // Mettre à jour le mot de passe
+    if (user.passwordPending) user.passwordPending = false;
     user.password = newPassword; // Le hook `pre('save')` hash automatiquement le mot de passe
     user.mustChangePassword = false;
     if (user.employerCompanyId && user.invitationStatus !== 'active') {

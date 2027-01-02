@@ -11,7 +11,10 @@ const userSchema = new mongoose.Schema({
   },
   fullName: {
     type: String,
-    required: true,
+    // Compte NOMAD ouvert avec un e-mail seul : le nom est lu ensuite sur le document du client.
+    required: function() {
+      return !this.emailOnly;
+    },
     trim: true
   },
   password: {
@@ -20,6 +23,14 @@ const userSchema = new mongoose.Schema({
       return !this.linkedInId;
     }
   },
+  /** Compte NOMAD / EXPAT ouvert avec un e-mail seul (services/nomadQuickSignupService.js). */
+  emailOnly: { type: Boolean, default: undefined },
+  /** Aucun mot de passe choisi pour l'instant : demandé à l'activation, après le paiement. */
+  passwordPending: { type: Boolean, default: undefined },
+  termsAcceptedAt: { type: Date, default: undefined },
+  phoneVerifiedAt: { type: Date, default: undefined },
+  /** Codes en cours (empreintes seulement) et dernier lien de reprise envoyé. */
+  nomadActivation: { type: mongoose.Schema.Types.Mixed, default: undefined },
   phone: {
     type: String,
     // Facultatif : l'inscription par e-mail ne le demande plus (il est redemandé à l'appel test de l'onboarding),
